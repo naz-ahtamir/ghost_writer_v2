@@ -8,12 +8,9 @@
 // @match        https://*.grok.com/*
 // @match        https://x.com/i/grok*
 // @match        https://twitter.com/i/grok*
-// @match        https://openrouter.ai/chat*
 // @match        https://openrouter.ai/*
 // @match        https://perchance.org/*
 // @match        https://*.perchance.org/*
-// @match        https://*.perchance-ai.com/*
-// @match        *://*.perchance.org/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
