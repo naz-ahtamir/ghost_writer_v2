@@ -1,5 +1,6 @@
 """Chapter drafting, scene planning, beat customization, audit, and editing workflow."""
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.panel import Panel
@@ -660,31 +661,34 @@ def illustrate_chapter_flow(
     with console.status("[bold cyan]🧬 Memeriksa Visual Bible & Character Visual DNA agar wajah/fisik tokoh konsisten...[/bold cyan]"):
         illustrator.ensure_visual_bible(project)
 
+    saved_beats = project.get_chapter_beats(ch_num) or []
+    target_illus_count = len(saved_beats) if saved_beats else config.ILLUSTRATIONS_PER_CHAPTER
+
     illustrations = project.get_chapter_illustrations(ch_num)
     if not illustrations:
         custom_dir = Prompt.ask(
-            "\n[bold yellow]Arahan Visual Khusus Bab Ini[/bold yellow] [dim](opsional: tulis suasana/adegan/pose spesifik yang diinginkan, atau tekan Enter)[/dim]",
+            "\n[bold yellow]Arahan Visual Khusus Bab Ini[/bold yellow] [dim](opsional, atau 'b' untuk Kembali)[/dim]",
             default="",
         ).strip()
-        with console.status(f"[bold magenta]🎨 Illustrator Agent sedang merancang 3 Foto Ilustrasi Kamera DSLR untuk Bab {ch_num}...[/bold magenta]"):
+        if custom_dir.lower() in ("b", "0", "kembali", "back"):
+            return
+        with console.status(f"[bold magenta]🎨 Merancang {target_illus_count} Blueprint Ilustrasi sesuai Bab & Beat Bab {ch_num}...[/bold magenta]"):
             illustrations = illustrator.plan_chapter_illustrations(
                 project=project,
                 chapter_info=ch_info,
-                count=config.ILLUSTRATIONS_PER_CHAPTER,
+                count=target_illus_count,
                 custom_direction=custom_dir,
             )
     else:
-        # Automatically upgrade any legacy close-up/Pollinations prompts to the new DSLR Pose + Background format
         for item in illustrations:
             item["image_prompt"] = illustrator.compose_consistent_prompt(project, item)
         project.save_chapter_illustrations(ch_num, illustrations)
-        if any(str(it.get("engine", "")).startswith("pollinations:") for it in illustrations):
-            console.print(
-                "\n[bold yellow]⚡ Upgrade Kualitas Kamera DSLR Tersedia![/bold yellow] "
-                "Ilustrasi sebelumnya dibuat oleh server Pollinations lama (headshot blur). "
-                "Pilih [bold green]1[/bold green] (Render Ulang 3 Gambar) atau [bold cyan]5[/bold cyan] (Rancang Ulang Pose & Background + Render) "
-                "untuk menggunakan [bold green]Official FLUX.1 DSLR Realism Cluster (Sony A7R V 35mm, Full Pose & Background)[/bold green]!"
-            )
+
+    def _embed_and_preview_link() -> None:
+        existing_prose = project.get_chapter(ch_num)
+        if existing_prose:
+            updated_prose = IllustratorAgent.inject_illustrations_into_markdown(existing_prose, illustrations)
+            project.save_chapter(ch_num, updated_prose)
 
     while True:
         display_illustrations_list(illustrations, ch_num)
@@ -692,30 +696,101 @@ def illustrate_chapter_flow(
         img_model = config.get_image_model(img_prov)
         console.print(
             f"\n[bold blue]🖼️ Image Engine Aktif:[/bold blue] [bold cyan]{img_prov.upper()}[/bold cyan] "
-            f"[dim](Model: {img_model} | Resolusi: {config.IMAGE_WIDTH}x{config.IMAGE_HEIGHT} | Safe Filter: OFF)[/dim]"
+            f"[dim](Model: {img_model} | Total Slot Beat: {len(illustrations)})[/dim]"
         )
 
-        console.print("\n[bold cyan]Pilih Aksi Ilustrasi Bab:[/bold cyan]")
-        console.print("  [bold green]1.[/bold green] 🚀 Render / Buat File Gambar untuk Ketiga Ilustrasi Sekaligus (3 Gambar .jpg & Sisipkan ke Bab)")
-        console.print("  [bold white]2.[/bold white] 🎯 Render Ulang 1 Slot Ilustrasi Tertentu (Pilih Ilustrasi 1, 2, atau 3)")
-        console.print("  [bold yellow]3.[/bold yellow] 🛠️ Edit / Kustomisasi Adegan, Pose & Prompt Ilustrasi (100% Bebas Tanpa Sensor)")
-        console.print("  [bold cyan]4.[/bold cyan] 🧬 Lihat / Kunci Visual DNA Karakter & Style Fotorealistis (Visual Bible)")
-        console.print("  [bold cyan]5.[/bold cyan] 🔄 Rancang Ulang 3 Blueprint Ilustrasi Bab Ini dengan AI")
-        console.print("  [bold magenta]6.[/bold magenta] ⚙️ Ganti Engine Pembuat Gambar (Flux Realism Uncensored / Grok Image / Gemini / Local SD)")
-        console.print("  [bold red]7.[/bold red] 🚪 Selesai & Kembali")
+        console.print("\n[bold cyan]Menu Ilustrasi Bab (Satu per Satu Sesuai Beat):[/bold cyan]")
+        console.print("  [bold green]1.[/bold green] 🎨 [bold]Generate 1 Gambar untuk Beat Tertentu[/bold] (Pilih Beat 1..N + catatan opsional)")
+        console.print("  [bold yellow]2.[/bold yellow] ⏭️ [bold]Generate 1 Gambar Berikutnya yang Belum Ada[/bold] (Otomatis pilih Beat berikutnya)")
+        console.print("  [bold magenta]3.[/bold magenta] 🔄 [bold]Rancang Ulang Blueprint Gambar Bab Ini[/bold] (Dengan catatan visual baru)")
+        console.print("  [bold white]4.[/bold white] 🚀 Render Semua Beat yang Belum Ada Sekaligus")
+        console.print("  [bold white]5.[/bold white] ⚙️ Ganti Engine Pembuat Gambar (Perchance Web / FLUX.1 / Grok / Gemini / Local SD)")
+        console.print("  [bold cyan]0.[/bold cyan] 🔙 Kembali")
 
-        action = Prompt.ask("\n[bold green]Pilih aksi (1-7)[/bold green]", choices=["1", "2", "3", "4", "5", "6", "7"], default="1")
+        action = Prompt.ask("\n[bold green]Pilih aksi (0-5)[/bold green]", choices=["0", "1", "2", "3", "4", "5"], default="1")
 
-        if action == "1":
-            status_ctx = console.status("[bold magenta]Menyiapkan rendering 3 ilustrasi fotorealistis...[/bold magenta]")
+        if action == "0":
+            break
+
+        elif action == "1":
+            raw_slot = Prompt.ask(
+                f"[bold cyan]Pilih nomor Beat / Ilustrasi yang ingin di-generate (1-{len(illustrations)}, atau 'b' Kembali)[/bold cyan]",
+                default="1",
+            ).strip()
+            if raw_slot.lower() in ("b", "0", "kembali", ""):
+                continue
+            if not raw_slot.isdigit() or not (1 <= int(raw_slot) <= len(illustrations)):
+                console.print("[red]Nomor Beat/Ilustrasi tidak valid.[/red]")
+                continue
+            slot_choice = int(raw_slot)
+            item = illustrations[slot_choice - 1]
+            visual_note = Prompt.ask(
+                f"[bold yellow]Catatan visual tambahan untuk Beat {slot_choice} (Enter jika langsung, 'b' Batal)[/bold yellow]",
+                default="",
+            ).strip()
+            if visual_note.lower() in ("b", "0", "kembali"):
+                continue
+            if visual_note:
+                item["pose_and_action"] = f"{item.get('pose_and_action', '')}, {visual_note}".strip(", ")
+                item["image_prompt"] = illustrator.compose_consistent_prompt(project, item)
+                project.save_chapter_illustrations(ch_num, illustrations)
+
+            try:
+                with console.status(f"[bold magenta]🎨 Me-render 1 Gambar untuk Beat {slot_choice}/{len(illustrations)}: {item.get('scene_title')}...[/bold magenta]"):
+                    illustrations = illustrator.render_chapter_illustrations(
+                        project=project,
+                        chapter_num=ch_num,
+                        illustrations=illustrations,
+                        slots_to_render=[slot_choice],
+                    )
+                _embed_and_preview_link()
+                console.print(f"[bold green]✓ Gambar Beat {slot_choice} berhasil di-render & disimpan![/bold green]")
+            except Exception as e:
+                console.print(f"[bold red]❌ Gagal render gambar Beat {slot_choice}:[/bold red] {e}")
+
+        elif action == "2":
+            next_slot = None
+            for it in illustrations:
+                if it.get("status") != "rendered" or not Path(str(it.get("image_path", ""))).exists():
+                    next_slot = int(it.get("illustration_number", 1))
+                    break
+            if next_slot is None:
+                console.print("[bold green]✓ Semua Beat di bab ini sudah memiliki gambar![/bold green]")
+                continue
+            item = illustrations[next_slot - 1]
+            try:
+                with console.status(f"[bold magenta]⏭️ Me-render 1 Gambar Beat {next_slot}/{len(illustrations)}: {item.get('scene_title')}...[/bold magenta]"):
+                    illustrations = illustrator.render_chapter_illustrations(
+                        project=project,
+                        chapter_num=ch_num,
+                        illustrations=illustrations,
+                        slots_to_render=[next_slot],
+                    )
+                _embed_and_preview_link()
+                console.print(f"[bold green]✓ Gambar Beat {next_slot} berhasil di-render![/bold green]")
+            except Exception as e:
+                console.print(f"[bold red]❌ Gagal render gambar Beat {next_slot}:[/bold red] {e}")
+
+        elif action == "3":
+            custom_dir = Prompt.ask("[bold yellow]Masukkan catatan visual baru untuk rancangan gambar bab ini (atau 'b' Kembali)[/bold yellow]", default="").strip()
+            if custom_dir.lower() in ("b", "0", "kembali"):
+                continue
+            with console.status(f"[bold magenta]🎨 Merancang ulang {target_illus_count} Blueprint Ilustrasi Bab {ch_num}...[/bold magenta]"):
+                illustrations = illustrator.plan_chapter_illustrations(
+                    project=project,
+                    chapter_info=ch_info,
+                    count=target_illus_count,
+                    custom_direction=custom_dir,
+                )
+
+        elif action == "4":
+            status_ctx = console.status("[bold magenta]Menyiapkan rendering semua ilustrasi Beat...[/bold magenta]")
             status_ctx.start()
             try:
                 def on_render_progress(slot_num: int, total: int, item: Dict[str, Any]) -> None:
-                    s_title = item.get("scene_title", f"Ilustrasi {slot_num}")
-                    status_ctx.update(
-                        f"[bold magenta]🎨 Me-render Ilustrasi {slot_num}/{total}: \"{s_title}\" (Seed: {item.get('seed')})...[/bold magenta]"
-                    )
-                    console.print(f"  [cyan]→ Rendering Ilustrasi {slot_num}/{total}:[/cyan] [bold white]{s_title}[/bold white]")
+                    s_title = item.get("scene_title", f"Beat {slot_num}")
+                    status_ctx.update(f"[bold magenta]🎨 Me-render Beat {slot_num}/{total}: \"{s_title}\"...[/bold magenta]")
+                    console.print(f"  [cyan]→ Rendering Beat {slot_num}/{total}:[/cyan] [bold white]{s_title}[/bold white]")
 
                 illustrations = illustrator.render_chapter_illustrations(
                     project=project,
@@ -725,89 +800,21 @@ def illustrate_chapter_flow(
                 )
             finally:
                 status_ctx.stop()
-
-            # Embed illustrations into chapter markdown if chapter prose exists
-            existing_prose = project.get_chapter(ch_num)
-            if existing_prose:
-                updated_prose = IllustratorAgent.inject_illustrations_into_markdown(existing_prose, illustrations)
-                project.save_chapter(ch_num, updated_prose)
-                console.print(f"\n[bold green]✓ Ketiga ilustrasi berhasil di-render dan disisipkan ke dalam naskah Bab {ch_num}![/bold green]")
-            else:
-                console.print(f"\n[bold green]✓ Ketiga file gambar ilustrasi Bab {ch_num} berhasil disimpan di folder illustrations/![/bold green]")
-
-            from agents.exporter import (
-                NovelExporter,
-                get_local_reader_url,
-                open_file_in_viewer,
-                sync_project_to_public_downloads,
-            )
-            exporter = NovelExporter(project)
-            html_reader_path = exporter.export_html(specific_chapter=ch_num)
-            public_dir = sync_project_to_public_downloads(project)
-            local_url = get_local_reader_url(html_reader_path)
-            console.print(f"🌐 [bold cyan]Link Lihat di Browser (Bebas Blokir Termux):[/bold cyan] [bold white]{local_url}[/bold white]")
-            if public_dir:
-                console.print(f"📲 [bold yellow]Disalin ke Folder Download HP:[/bold yellow] [bold green]{public_dir}[/bold green]")
-            if Confirm.ask(f"[bold yellow]🌐 Buka {local_url} di Browser sekarang?[/bold yellow]", default=True):
-                open_file_in_viewer(html_reader_path)
-
-        elif action == "2":
-            slot_choice = IntPrompt.ask("Pilih nomor Ilustrasi yang ingin di-render ulang (1/2/3)", default=1)
-            if 1 <= slot_choice <= len(illustrations):
-                if Confirm.ask("Gunakan angka Seed baru (variasi pose baru dengan DNA karakter yang tetap sama)?", default=False):
-                    illustrations[slot_choice - 1]["seed"] = int(illustrations[slot_choice - 1].get("seed", 1000)) + 7
-                with console.status(f"[bold magenta]🎨 Me-render Ilustrasi {slot_choice}/3...[/bold magenta]"):
-                    illustrations = illustrator.render_chapter_illustrations(
-                        project=project,
-                        chapter_num=ch_num,
-                        illustrations=illustrations,
-                        slots_to_render=[slot_choice],
-                    )
-                existing_prose = project.get_chapter(ch_num)
-                if existing_prose:
-                    project.save_chapter(
-                        ch_num,
-                        IllustratorAgent.inject_illustrations_into_markdown(existing_prose, illustrations),
-                    )
-                console.print(f"[bold green]✓ Ilustrasi {slot_choice} berhasil di-render ulang![/bold green]")
-
-        elif action == "3":
-            illustrations = edit_illustrations_interactively(project, ch_num, illustrations, illustrator)
-
-        elif action == "4":
-            edit_visual_bible_interactively(project, illustrator)
-            # Re-sync prompts with updated Visual DNA
-            for item in illustrations:
-                item["image_prompt"] = illustrator.compose_consistent_prompt(project, item)
-            project.save_chapter_illustrations(ch_num, illustrations)
+            _embed_and_preview_link()
+            console.print(f"\n[bold green]✓ Seluruh ilustrasi Bab {ch_num} selesai di-render![/bold green]")
 
         elif action == "5":
-            custom_dir = Prompt.ask("[bold yellow]Masukkan arahan visual baru untuk 3 ilustrasi bab ini[/bold yellow]", default="")
-            with console.status(f"[bold magenta]🎨 Merancang ulang 3 Ilustrasi untuk Bab {ch_num}...[/bold magenta]"):
-                illustrations = illustrator.plan_chapter_illustrations(
-                    project=project,
-                    chapter_info=ch_info,
-                    count=config.ILLUSTRATIONS_PER_CHAPTER,
-                    custom_direction=custom_dir,
-                )
-
-        elif action == "6":
             console.print("\n[bold cyan]Pilih Engine Pembuat Gambar Ilustrasi:[/bold cyan]")
-            console.print("  [white]1.[/white] [bold green]Pollinations Flux Realism[/bold green] (Gratis Tanpa API Key, Fotorealistis, Seed-Consistent, Safe=False Uncensored)")
-            console.print("  [white]2.[/white] [bold cyan]xAI Grok Image[/bold cyan] (grok-2-image via GROK_API_KEY)")
-            console.print("  [white]3.[/white] [bold blue]Google Gemini / Imagen 3[/bold blue] (via GEMINI_API_KEY)")
-            console.print("  [white]4.[/white] [bold magenta]Local Stable Diffusion WebUI / Forge API[/bold magenta] (100% Lokal & Uncensored via http://127.0.0.1:7860)")
-            eng_opt = Prompt.ask("Pilih nomor engine (1-4)", choices=["1", "2", "3", "4"], default="1")
-            prov_map = {"1": "pollinations", "2": "grok", "3": "gemini", "4": "local_sd"}
+            console.print("  [white]1.[/white] [bold green]Perchance Web (perchance.org)[/bold green] (Gratis via Browser Bridge)")
+            console.print("  [white]2.[/white] [bold cyan]FLUX.1 / Pollinations Realism Cluster[/bold cyan] (Gratis Tanpa Browser)")
+            console.print("  [white]3.[/white] [bold blue]xAI Grok Image[/bold blue] (grok-2-image via GROK_API_KEY)")
+            console.print("  [white]4.[/white] [bold yellow]Google Gemini / Imagen 3[/bold yellow] (via GEMINI_API_KEY)")
+            console.print("  [white]5.[/white] [bold magenta]Local Stable Diffusion WebUI / Forge API[/bold magenta] (100% Lokal)")
+            eng_opt = Prompt.ask("Pilih nomor engine (1-5)", choices=["1", "2", "3", "4", "5"], default="1")
+            prov_map = {"1": "perchance_web", "2": "pollinations", "3": "grok", "4": "gemini", "5": "local_sd"}
             chosen_prov = prov_map[eng_opt]
             models = config.get_image_models_for_provider(chosen_prov)
             chosen_model = models[0]
-            if len(models) > 1:
-                for idx, m in enumerate(models, 1):
-                    console.print(f"    {idx}. [cyan]{m}[/cyan]")
-                m_idx = IntPrompt.ask("Pilih model gambar", default=1)
-                if 1 <= m_idx <= len(models):
-                    chosen_model = models[m_idx - 1]
             sd_url = config.get_sd_api_url()
             if chosen_prov == "local_sd":
                 sd_url = Prompt.ask("Masukkan URL API Stable Diffusion Lokal", default=sd_url)
@@ -815,6 +822,3 @@ def illustrate_chapter_flow(
             illustrator.image_client.set_provider(chosen_prov, chosen_model)
             illustrator.image_client.sd_api_url = sd_url
             console.print(f"[bold green]✓ Engine Ilustrasi diubah ke: {chosen_prov.upper()} ({chosen_model})[/bold green]")
-
-        elif action == "7":
-            break

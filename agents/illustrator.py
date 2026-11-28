@@ -431,15 +431,17 @@ class IllustratorAgent:
             role_code, role_label = SLOT_ROLES[(idx - 1) % len(SLOT_ROLES)]
             src = raw_list[idx - 1] if idx - 1 < len(raw_list) else {}
 
-            # Map slot index (1=opening, 2=middle, 3=climax) to corresponding chapter beat if available
+            # Map slot index to corresponding chapter beat (1-to-1 when counts match)
             matched_beat: Dict[str, Any] = {}
             if saved_beats:
-                if idx == 1:
+                if len(saved_beats) == target_count:
+                    matched_beat = saved_beats[idx - 1]
+                elif idx == 1:
                     matched_beat = saved_beats[0]
                 elif idx == target_count:
                     matched_beat = saved_beats[-1]
                 else:
-                    matched_beat = saved_beats[len(saved_beats) // 2]
+                    matched_beat = saved_beats[min(len(saved_beats) - 1, idx - 1)]
 
             chars_present = src.get("characters_present") or [pov_char]
             if isinstance(chars_present, str):
@@ -448,6 +450,8 @@ class IllustratorAgent:
             beat_title = matched_beat.get("beat_name", "")
             beat_events = matched_beat.get("scene_events") or matched_beat.get("goal", "")
             beat_sensory = matched_beat.get("sensory_details", "")
+            if beat_title and len(saved_beats) == target_count:
+                role_label = f"Beat {idx}: {beat_title}"
 
             default_titles = {
                 1: beat_title or f"Awal Adegan di {setting}",
@@ -502,13 +506,16 @@ class IllustratorAgent:
         self,
         project: NovelProject,
         chapter_info: Dict[str, Any],
-        count: int = config.ILLUSTRATIONS_PER_CHAPTER,
+        count: Optional[int] = None,
         custom_direction: str = "",
     ) -> List[Dict[str, Any]]:
-        """Generate 3 consistent, realistic, uncensored illustration blueprints for a chapter."""
+        """Generate consistent, realistic illustration blueprints matched to the chapter and its beats."""
         chap_num = int(chapter_info.get("chapter_number", 1))
         chap_title = chapter_info.get("title", f"Bab {chap_num}")
         lang = project.metadata.get("language", "Indonesian")
+        beats = project.get_chapter_beats(chap_num) or []
+        if count is None:
+            count = len(beats) if beats else config.ILLUSTRATIONS_PER_CHAPTER
 
         vb = self.ensure_visual_bible(project)
         dna_lines = []
@@ -520,7 +527,6 @@ class IllustratorAgent:
 
         # Gather chapter prose and/or beats for accurate visual adaptation
         prose = project.get_chapter(chap_num) or ""
-        beats = project.get_chapter_beats(chap_num) or []
 
         context_parts: List[str] = []
         if beats:

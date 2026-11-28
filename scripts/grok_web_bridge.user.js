@@ -13,6 +13,7 @@
 // @match        https://perchance.org/*
 // @match        https://*.perchance.org/*
 // @match        https://*.perchance-ai.com/*
+// @match        *://*.perchance.org/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
@@ -608,8 +609,8 @@
                 promptEl = el;
             }
         }
-        const genBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-            const t = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+        const genBtn = Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"]')).find((b) => {
+            const t = (b.innerText || b.value || b.id || b.getAttribute('aria-label') || '').trim().toLowerCase();
             const r = b.getBoundingClientRect();
             return r.width > 20 && r.height > 16 && !b.disabled && (t.includes('generate') || t.includes('create') || t.includes('buat'));
         }) || null;
@@ -740,14 +741,10 @@
     }
 
     async function pollLoop() {
-        // On Perchance, only run the bridge inside the frame that actually holds the generator inputs
-        if (isPerchancePage()) {
-            const { promptEl, genBtn } = findPerchanceInputs();
-            if (!promptEl || !genBtn) {
-                return;
-            }
+        const isTopWindow = (window.top === window.self);
+        if (!isPerchancePage() || isTopWindow) {
+            createStatusWidget();
         }
-        createStatusWidget();
         try {
             const rawPending = sessionStorage.getItem('gw_pending_task');
             if (rawPending) {
@@ -763,11 +760,23 @@
             if (!isPaused && !isBusy) {
                 try {
                     if (isPerchancePage()) {
-                        const data = await bridgeRequest('GET', '/poll_image');
-                        if (data && data.task && data.task.id) {
-                            await executePerchanceImageTask(data.task);
-                        } else {
-                            updateStatus('Perchance Image Siap', '#22c55e');
+                        const { promptEl, genBtn } = findPerchanceInputs();
+                        if (promptEl && genBtn) {
+                            createStatusWidget();
+                            const data = await bridgeRequest('GET', '/poll_image');
+                            if (data && data.task && data.task.id) {
+                                await executePerchanceImageTask(data.task);
+                            } else {
+                                updateStatus('Perchance Image Siap', '#22c55e');
+                            }
+                        } else if (isTopWindow) {
+                            // Outer Perchance wrapper page: show active status while inner iframe handles generation
+                            try {
+                                await bridgeRequest('GET', '/status');
+                                updateStatus('Perchance Aktif (Menunggu Generator)', '#22c55e');
+                            } catch (_) {
+                                updateStatus(`Menunggu GhostWriter (:${bridgePort})`, '#f59e0b');
+                            }
                         }
                     } else {
                         const data = await bridgeRequest('GET', '/poll');
@@ -778,7 +787,9 @@
                         }
                     }
                 } catch (_) {
-                    updateStatus(`Menunggu GhostWriter (:${bridgePort})`, '#f59e0b');
+                    if (!isPerchancePage() || isTopWindow) {
+                        updateStatus(`Menunggu GhostWriter (:${bridgePort})`, '#f59e0b');
+                    }
                 }
             }
             await sleep(1500);
