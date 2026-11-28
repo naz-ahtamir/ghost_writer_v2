@@ -617,6 +617,27 @@ class ImageGeneratorClient:
                 f.write(minimal_jpeg)
             return output_path
 
+    def _generate_via_perchance_web(
+        self,
+        prompt: str,
+        negative_prompt: str = DEFAULT_NEGATIVE_PROMPT,
+    ) -> Tuple[bytes, str]:
+        """Generate image via Perchance Web Browser Bridge (perchance.org)."""
+        from core.web_bridge import execute_perchance_image_request
+
+        raw_bytes = execute_perchance_image_request(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            width=self.width,
+            height=self.height,
+            model_name=self.model,
+            log_fn=safe_log,
+        )
+        jpg_bytes = normalize_to_jpeg_bytes(raw_bytes)
+        if not is_valid_rendered_image(jpg_bytes):
+            raise RuntimeError("Gambar dari Perchance Web kosong atau tidak valid.")
+        return jpg_bytes, f"perchance_web:{self.model}"
+
     def generate_and_save(
         self,
         prompt: str,
@@ -638,7 +659,9 @@ class ImageGeneratorClient:
         last_error: Optional[Exception] = None
 
         try:
-            if self.provider == "grok":
+            if self.provider == "perchance_web":
+                img_bytes, engine_used = self._generate_via_perchance_web(prompt, negative_prompt)
+            elif self.provider == "grok":
                 img_bytes, engine_used = self._generate_via_grok(prompt)
             elif self.provider == "gemini":
                 img_bytes, engine_used = self._generate_via_gemini(prompt)

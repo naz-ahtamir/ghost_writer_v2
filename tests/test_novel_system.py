@@ -1031,6 +1031,52 @@ def test_per_character_and_per_beat_selective_regeneration():
         assert "Paragraf lama Beat 2." not in new_prose
 
 
+def test_perchance_web_image_bridge():
+    import base64
+    import io
+    import threading
+    import time
+    from core.image_gen import ImageGeneratorClient
+    from core.web_bridge import bridge_manager
+
+    try:
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (256, 256), color=(30, 50, 90))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([20, 20, 140, 140], fill=(200, 120, 60))
+        draw.ellipse([100, 100, 230, 230], fill=(80, 190, 140))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=92)
+        fake_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except ImportError:
+        return
+
+    def simulated_perchance_tab():
+        for _ in range(30):
+            task = bridge_manager.claim_next_image_task()
+            if task and task.get("id"):
+                bridge_manager.complete_image_task(task["id"], image_b64=fake_b64)
+                return
+            time.sleep(0.05)
+
+    t = threading.Thread(target=simulated_perchance_tab, daemon=True)
+    t.start()
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out_path = Path(tmp_dir) / "perchance_test.jpg"
+        client = ImageGeneratorClient(provider="perchance_web", model="perchance-ai-photo")
+        res = client.generate_and_save(
+            prompt="cinematic portrait of Raka in rain",
+            output_path=out_path,
+            allow_fallback_to_pollinations=False,
+            allow_offline_storyboard=False,
+        )
+        t.join(timeout=5)
+        assert res["status"] == "rendered"
+        assert res["engine"] == "perchance_web:perchance-ai-photo"
+        assert out_path.exists() and out_path.stat().st_size > 100
+
+
 if __name__ == "__main__":
     if pytest:
         pytest.main([__file__])

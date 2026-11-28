@@ -1,5 +1,6 @@
 """Local Browser Bridge server for keyless xAI Grok Web (grok.com / x.com/i/grok) automation."""
 
+import base64
 import json
 import socket
 import threading
@@ -114,6 +115,7 @@ def _build_dashboard_html(port: int) -> str:
       <a class="btn btn-success" href="https://openrouter.ai/chat?models=nousresearch/hermes-4-405b" target="_blank">🤖 1. OpenRouter: NousResearch (Prioritas 1)</a>
       <a class="btn btn-outline" href="https://openrouter.ai/chat?models=sao10k/l3.1-euryale-70b" target="_blank">🎭 2. OpenRouter: Sao10k Euryale (Prioritas 2)</a>
       <a class="btn btn-outline" href="https://grok.com" target="_blank">🌐 Grok Web</a>
+      <a class="btn btn-outline" href="https://perchance.org/ai-text-to-image-generator" target="_blank">🎨 Perchance Image (Ilustrasi)</a>
     </div>
   </div>
 
@@ -242,16 +244,55 @@ class _BridgeTask:
         }
 
 
+class _ImageBridgeTask:
+    """Represents a single pending image generation prompt waiting for Perchance Web."""
+
+    def __init__(
+        self,
+        prompt: str,
+        negative_prompt: str = "",
+        width: int = 1280,
+        height: int = 720,
+        model: str = "perchance-ai-photo",
+    ):
+        self.id: str = uuid.uuid4().hex
+        self.prompt: str = prompt
+        self.negative_prompt: str = negative_prompt
+        self.width: int = width
+        self.height: int = height
+        self.model: str = model
+        self.created_at: float = time.time()
+        self.dispatched_at: Optional[float] = None
+        self.last_heartbeat_at: Optional[float] = None
+        self.event: threading.Event = threading.Event()
+        self.image_b64: Optional[str] = None
+        self.error_message: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "prompt": self.prompt,
+            "negative_prompt": self.negative_prompt,
+            "width": self.width,
+            "height": self.height,
+            "model": self.model,
+            "created_at": self.created_at,
+        }
+
+
 class WebBridgeManager:
-    """Thread-safe local HTTP bridge coordinating GhostWriter LLM requests with a grok.com browser tab."""
+    """Thread-safe local HTTP bridge coordinating GhostWriter LLM & Image requests with browser tabs."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._tasks: List[_BridgeTask] = []
         self._tasks_by_id: Dict[str, _BridgeTask] = {}
+        self._image_tasks: List[_ImageBridgeTask] = []
+        self._image_tasks_by_id: Dict[str, _ImageBridgeTask] = {}
         self._server: Optional[ThreadingHTTPServer] = None
         self._port: int = config.WEB_BRIDGE_PORT
         self._last_userscript_poll: float = 0.0
+        self._last_perchance_poll: float = 0.0
 
     @property
     def port(self) -> int:
@@ -343,6 +384,93 @@ class WebBridgeManager:
             if task and task in self._tasks:
                 self._tasks.remove(task)
 
+    # --- Perchance Image Bridge Queue ---
+    def is_perchance_connected(self) -> bool:
+        return (time.time() - self._last_perchance_poll) < 10.0
+
+    def record_perchance_poll(self) -> None:
+        with self._lock:
+            self._last_perchance_poll = time.time()
+
+    def enqueue_image_task(
+        self,
+        prompt: str,
+        negative_prompt: str = "",
+        width: int = 1280,
+        height: int = 720,
+        model: str = "perchance-ai-photo",
+    ) -> _ImageBridgeTask:
+        task = _ImageBridgeTask(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            width=width,
+            height=height,
+            model=model,
+        )
+        with self._lock:
+            self._image_tasks.append(task)
+            self._image_tasks_by_id[task.id] = task
+        return task
+
+    def claim_next_image_task(self) -> Optional[Dict[str, Any]]:
+        self.record_perchance_poll()
+        now = time.time()
+        with self._lock:
+            for task in self._image_tasks:
+                if not task.event.is_set():
+                    last_active = max(
+                        task.dispatched_at or 0.0,
+                        task.last_heartbeat_at or 0.0,
+                    )
+                    if task.dispatched_at is None or (now - last_active) > 120.0:
+                        task.dispatched_at = now
+                        task.last_heartbeat_at = now
+                        return task.to_dict()
+        return None
+
+    def record_image_heartbeat(self, task_id: str) -> bool:
+        self.record_perchance_poll()
+        now = time.time()
+        with self._lock:
+            task = self._image_tasks_by_id.get(task_id)
+            if not task:
+                for candidate in self._image_tasks:
+                    if not candidate.event.is_set():
+                        task = candidate
+                        break
+            if not task or task.event.is_set():
+                return False
+            task.last_heartbeat_at = now
+            return True
+
+    def complete_image_task(
+        self,
+        task_id: str,
+        image_b64: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> bool:
+        with self._lock:
+            task = self._image_tasks_by_id.get(task_id)
+            if not task:
+                for candidate in self._image_tasks:
+                    if not candidate.event.is_set():
+                        task = candidate
+                        break
+            if not task:
+                return False
+            task.image_b64 = image_b64
+            task.error_message = error
+            task.event.set()
+            if task in self._image_tasks:
+                self._image_tasks.remove(task)
+            return True
+
+    def cancel_image_task(self, task_id: str) -> None:
+        with self._lock:
+            task = self._image_tasks_by_id.pop(task_id, None)
+            if task and task in self._image_tasks:
+                self._image_tasks.remove(task)
+
     def ensure_server(self) -> int:
         """Start the background HTTP bridge server if not already running."""
         with self._lock:
@@ -385,6 +513,16 @@ class WebBridgeManager:
                     if path == "/poll":
                         task_dict = manager.claim_next_task_for_userscript()
                         payload = json.dumps({"task": task_dict}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self._safe_write(payload)
+                        return
+
+                    if path == "/poll_image":
+                        img_dict = manager.claim_next_image_task()
+                        payload = json.dumps({"task": img_dict}).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
                         self._send_cors_headers()
@@ -438,6 +576,42 @@ class WebBridgeManager:
                             data = {}
                         task_id = str(data.get("id", "")).strip()
                         ok = manager.record_heartbeat(task_id)
+                        resp_bytes = json.dumps({"ok": ok}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self._safe_write(resp_bytes)
+                        return
+
+                    if parsed.path == "/heartbeat_image":
+                        length = int(self.headers.get("Content-Length", "0") or "0")
+                        raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
+                        try:
+                            data = json.loads(raw)
+                        except Exception:
+                            data = {}
+                        task_id = str(data.get("id", "")).strip()
+                        ok = manager.record_image_heartbeat(task_id)
+                        resp_bytes = json.dumps({"ok": ok}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self._safe_write(resp_bytes)
+                        return
+
+                    if parsed.path == "/result_image":
+                        length = int(self.headers.get("Content-Length", "0") or "0")
+                        raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
+                        try:
+                            data = json.loads(raw)
+                        except Exception:
+                            data = {}
+                        task_id = str(data.get("id", "")).strip()
+                        image_b64 = data.get("image_b64")
+                        error = data.get("error")
+                        ok = manager.complete_image_task(task_id, image_b64=image_b64, error=error)
                         resp_bytes = json.dumps({"ok": ok}).encode("utf-8")
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -599,3 +773,64 @@ def execute_web_grok_request(
         return task.result_content.strip()
     finally:
         bridge_manager.cancel_task(task.id)
+
+
+def execute_perchance_image_request(
+    prompt: str,
+    negative_prompt: str = "",
+    width: int = 1280,
+    height: int = 720,
+    model_name: str = "perchance-ai-photo",
+    timeout: int = 240,
+    log_fn: Optional[Any] = None,
+) -> bytes:
+    """Send an image generation prompt to Perchance Web Bridge and return decoded image bytes."""
+    port = bridge_manager.ensure_server()
+    bridge_url = f"http://127.0.0.1:{port}"
+    task = bridge_manager.enqueue_image_task(
+        prompt=prompt,
+        negative_prompt=negative_prompt,
+        width=width,
+        height=height,
+        model=model_name,
+    )
+
+    if log_fn:
+        if bridge_manager.is_perchance_connected():
+            log_fn(f"[Perchance Web Bridge] 🟢 Terhubung ke perchance.org! Mengirim prompt gambar #{task.id[:6]}...")
+        else:
+            log_fn(
+                f"[Perchance Web Bridge] 🎨 Menunggu tab perchance.org di browser "
+                f"(Buka https://perchance.org/ai-text-to-image-generator atau cek {bridge_url})..."
+            )
+
+    try:
+        start_time = time.time()
+        inactivity_limit = max(120, min(timeout, 240))
+        while not task.event.is_set():
+            task.event.wait(timeout=3.0)
+            if task.event.is_set():
+                break
+            now = time.time()
+            last_activity = max(
+                task.created_at,
+                task.dispatched_at or 0.0,
+                task.last_heartbeat_at or 0.0,
+            )
+            if (now - last_activity) >= inactivity_limit or (now - start_time) >= max(timeout, 420):
+                raise TimeoutError(
+                    f"Waktu tunggu Perchance Web Bridge habis ({int(now - start_time)}s). "
+                    f"Pastikan tab perchance.org/ai-text-to-image-generator terbuka & Userscript aktif."
+                )
+
+        if task.error_message:
+            raise RuntimeError(f"Perchance Web melaporkan kendala: {task.error_message}")
+        if not task.image_b64 or not task.image_b64.strip():
+            raise RuntimeError("Data gambar dari Perchance Web kosong.")
+
+        raw_b64 = task.image_b64.strip()
+        if "," in raw_b64 and raw_b64.lower().startswith("data:image"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        return base64.b64decode(raw_b64)
+    finally:
+        bridge_manager.cancel_image_task(task.id)

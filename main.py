@@ -181,12 +181,13 @@ def manage_settings(llm: LLMClient) -> None:
 
     elif opt == "4":
         console.print("\n[bold cyan]Pilih Engine Pembuat Gambar Ilustrasi:[/bold cyan]")
-        console.print("  [white]1.[/white] [bold green]Pollinations Flux Realism[/bold green] (Gratis Tanpa API Key, Fotorealistis, Seed-Consistent, Safe=False Uncensored)")
-        console.print("  [white]2.[/white] [bold cyan]xAI Grok Image[/bold cyan] (grok-2-image via GROK_API_KEY)")
-        console.print("  [white]3.[/white] [bold blue]Google Gemini / Imagen 3[/bold blue] (via GEMINI_API_KEY)")
-        console.print("  [white]4.[/white] [bold magenta]Local Stable Diffusion WebUI / Forge API[/bold magenta] (100% Lokal & Uncensored)")
-        eng_opt = Prompt.ask("Pilih nomor engine (1-4)", choices=["1", "2", "3", "4"], default="1")
-        prov_map = {"1": "pollinations", "2": "grok", "3": "gemini", "4": "local_sd"}
+        console.print("  [white]1.[/white] [bold green]Perchance Web (perchance.org)[/bold green] (Gratis via Browser Bridge, Tanpa API Key & Minim Sensor)")
+        console.print("  [white]2.[/white] [bold cyan]FLUX.1 / Pollinations Realism Cluster[/bold cyan] (Gratis Tanpa API Key & Tanpa Browser)")
+        console.print("  [white]3.[/white] [bold blue]xAI Grok Image[/bold blue] (grok-2-image via GROK_API_KEY)")
+        console.print("  [white]4.[/white] [bold yellow]Google Gemini / Imagen 3[/bold yellow] (via GEMINI_API_KEY)")
+        console.print("  [white]5.[/white] [bold magenta]Local Stable Diffusion WebUI / Forge API[/bold magenta] (100% Lokal & Uncensored)")
+        eng_opt = Prompt.ask("Pilih nomor engine (1-5)", choices=["1", "2", "3", "4", "5"], default="1")
+        prov_map = {"1": "perchance_web", "2": "pollinations", "3": "grok", "4": "gemini", "5": "local_sd"}
         chosen_prov = prov_map[eng_opt]
         models = config.get_image_models_for_provider(chosen_prov)
         chosen_model = models[0]

@@ -10,6 +10,9 @@
 // @match        https://twitter.com/i/grok*
 // @match        https://openrouter.ai/chat*
 // @match        https://openrouter.ai/*
+// @match        https://perchance.org/*
+// @match        https://*.perchance.org/*
+// @match        https://*.perchance-ai.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
@@ -586,7 +589,164 @@
         }
     }
 
+    function isPerchancePage() {
+        return window.location.hostname.includes('perchance');
+    }
+
+    function findPerchanceInputs() {
+        const textareas = Array.from(document.querySelectorAll('textarea, input[type="text"]')).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 80 && r.height > 18 && !el.disabled;
+        });
+        let promptEl = null;
+        let negEl = null;
+        for (const el of textareas) {
+            const hint = ((el.placeholder || '') + ' ' + (el.id || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+            if (hint.includes('negative') || hint.includes('anti') || hint.includes('exclude')) {
+                if (!negEl) negEl = el;
+            } else if (!promptEl) {
+                promptEl = el;
+            }
+        }
+        const genBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+            const t = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+            const r = b.getBoundingClientRect();
+            return r.width > 20 && r.height > 16 && !b.disabled && (t.includes('generate') || t.includes('create') || t.includes('buat'));
+        }) || null;
+        return { promptEl, negEl, genBtn };
+    }
+
+    function getPerchanceImages() {
+        return Array.from(document.querySelectorAll('img')).filter((img) => {
+            const src = (img.currentSrc || img.src || '').trim();
+            if (!src || src.startsWith('data:image/svg')) return false;
+            const w = img.naturalWidth || img.width || 0;
+            const h = img.naturalHeight || img.height || 0;
+            return w >= 128 && h >= 128;
+        });
+    }
+
+    async function imageElementToBase64(img) {
+        // 1. Try offscreen canvas first (works for same-origin, blob:, data:, or CORS-enabled images)
+        try {
+            const canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth || img.width || 1024;
+            canvas.height = img.naturalHeight || img.height || 576;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+            if (dataUrl && dataUrl.length > 1000) return dataUrl;
+        } catch (_) {}
+
+        // 2. Fallback: fetch src as blob and convert via FileReader
+        const src = img.currentSrc || img.src;
+        if (src && src.startsWith('data:image')) return src;
+        if (src) {
+            const resp = await fetch(src);
+            const blob = await resp.blob();
+            return await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            });
+        }
+        throw new Error('Tidak dapat membaca data gambar dari Perchance.');
+    }
+
+    async function postImageResultWithRetry(taskId, payloadObj) {
+        let lastErr = null;
+        for (let i = 0; i < 5; i++) {
+            try {
+                await bridgeRequest('POST', '/result_image', { id: taskId, ...payloadObj });
+                return true;
+            } catch (err) {
+                lastErr = err;
+                await sleep(1200);
+            }
+        }
+        throw lastErr || new Error('Gagal mengirim gambar ke Termux.');
+    }
+
+    async function executePerchanceImageTask(task) {
+        isBusy = true;
+        forceSendRequested = false;
+        currentTaskId = task.id;
+        updateStatus(`Perchance: Mengisi prompt #${task.id.slice(0, 6)}...`, '#38bdf8');
+
+        try {
+            const { promptEl, negEl, genBtn } = findPerchanceInputs();
+            if (!promptEl || !genBtn) {
+                throw new Error('Input prompt atau tombol Generate Perchance tidak ditemukan.');
+            }
+
+            const beforeImgs = getPerchanceImages();
+            const beforeSrcSet = new Set(beforeImgs.map((i) => i.currentSrc || i.src));
+
+            setInputText(promptEl, task.prompt);
+            if (negEl && task.negative_prompt) {
+                setInputText(negEl, task.negative_prompt);
+            }
+            await sleep(400);
+            genBtn.click();
+
+            updateStatus('Perchance sedang merender gambar...', '#a855f7');
+
+            let targetImg = null;
+            let lastHb = Date.now();
+            const startTime = Date.now();
+            const maxWaitMs = 240000;
+
+            while (Date.now() - startTime < maxWaitMs) {
+                await sleep(1200);
+                if (Date.now() - lastHb >= 6000) {
+                    lastHb = Date.now();
+                    bridgeRequest('POST', '/heartbeat_image', { id: task.id }).catch(() => {});
+                }
+
+                const currImgs = getPerchanceImages();
+                const newImg = currImgs.find((img) => !beforeSrcSet.has(img.currentSrc || img.src));
+                if (newImg && newImg.complete && newImg.naturalWidth >= 128) {
+                    targetImg = newImg;
+                    break;
+                }
+                if (forceSendRequested && currImgs.length > 0) {
+                    targetImg = currImgs[currImgs.length - 1];
+                    break;
+                }
+            }
+
+            if (!targetImg) {
+                throw new Error('Waktu tunggu render gambar Perchance habis (cek apakah ada verifikasi/CAPTCHA di layar).');
+            }
+
+            const b64 = await imageElementToBase64(targetImg);
+            await postImageResultWithRetry(task.id, { image_b64: b64 });
+            isBusy = false;
+            forceSendRequested = false;
+            updateStatus('Gambar terkirim! Siap tugas berikutnya', '#22c55e');
+        } catch (err) {
+            isBusy = false;
+            forceSendRequested = false;
+            updateStatus(`Kendala Perchance: ${err.message}`, '#ef4444');
+            try {
+                await postImageResultWithRetry(task.id, { error: err.message || String(err) });
+            } catch (_) {}
+        } finally {
+            isBusy = false;
+            forceSendRequested = false;
+            currentTaskId = null;
+        }
+    }
+
     async function pollLoop() {
+        // On Perchance, only run the bridge inside the frame that actually holds the generator inputs
+        if (isPerchancePage()) {
+            const { promptEl, genBtn } = findPerchanceInputs();
+            if (!promptEl || !genBtn) {
+                return;
+            }
+        }
         createStatusWidget();
         try {
             const rawPending = sessionStorage.getItem('gw_pending_task');
@@ -602,11 +762,20 @@
         while (true) {
             if (!isPaused && !isBusy) {
                 try {
-                    const data = await bridgeRequest('GET', '/poll');
-                    if (data && data.task && data.task.id) {
-                        await executeTask(data.task);
+                    if (isPerchancePage()) {
+                        const data = await bridgeRequest('GET', '/poll_image');
+                        if (data && data.task && data.task.id) {
+                            await executePerchanceImageTask(data.task);
+                        } else {
+                            updateStatus('Perchance Image Siap', '#22c55e');
+                        }
                     } else {
-                        updateStatus('Terhubung ke GhostWriter (Siap)', '#22c55e');
+                        const data = await bridgeRequest('GET', '/poll');
+                        if (data && data.task && data.task.id) {
+                            await executeTask(data.task);
+                        } else {
+                            updateStatus('Terhubung ke GhostWriter (Siap)', '#22c55e');
+                        }
                     }
                 } catch (_) {
                     updateStatus(`Menunggu GhostWriter (:${bridgePort})`, '#f59e0b');

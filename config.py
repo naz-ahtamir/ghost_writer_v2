@@ -101,9 +101,14 @@ ILLUSTRATIONS_PER_CHAPTER = int(os.getenv("ILLUSTRATIONS_PER_CHAPTER", "3"))
 IMAGE_WIDTH = int(os.getenv("IMAGE_WIDTH", "1280"))
 IMAGE_HEIGHT = int(os.getenv("IMAGE_HEIGHT", "720"))
 
-IMAGE_PROVIDERS = ["pollinations", "grok", "gemini", "local_sd"]
-DEFAULT_IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "pollinations").strip().lower()
+IMAGE_PROVIDERS = ["perchance_web", "pollinations", "grok", "gemini", "local_sd"]
+DEFAULT_IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "perchance_web").strip().lower()
 
+PERCHANCE_IMAGE_MODELS = [
+    "perchance-ai-photo",
+    "perchance-cinematic",
+    "perchance-no-style",
+]
 POLLINATIONS_IMAGE_MODELS = [
     "flux-realism",
     "flux",
@@ -123,19 +128,21 @@ LOCAL_SD_IMAGE_MODELS = [
     "sdxl-realism-uncensored",
 ]
 
-DEFAULT_IMAGE_MODEL = os.getenv("IMAGE_MODEL", "flux-realism").strip()
+DEFAULT_IMAGE_MODEL = os.getenv("IMAGE_MODEL", "perchance-ai-photo").strip()
 DEFAULT_SD_API_URL = os.getenv("SD_API_URL", "http://127.0.0.1:7860").strip()
 
 
 def get_image_provider() -> str:
     """Retrieve active image generation provider."""
     p = os.getenv("IMAGE_PROVIDER", DEFAULT_IMAGE_PROVIDER).strip().lower()
-    return p if p in IMAGE_PROVIDERS else "pollinations"
+    return p if p in IMAGE_PROVIDERS else "perchance_web"
 
 
 def get_image_models_for_provider(provider: str = None) -> list:
     """Return available image models for given image provider."""
     prov = (provider or get_image_provider()).lower()
+    if prov == "perchance_web":
+        return PERCHANCE_IMAGE_MODELS
     if prov == "grok":
         return GROK_IMAGE_MODELS
     if prov == "gemini":
