@@ -37,9 +37,9 @@ if ENV_PATH.exists():
 else:
     load_dotenv()
 
-# Supported Providers: "grok", "grok_web", "openrouter", or "gemini"
-SUPPORTED_PROVIDERS = ("grok", "grok_web", "openrouter", "gemini")
-KEYLESS_PROVIDERS = ("grok_web",)
+# Supported Providers: "grok", "grok_web", "openrouter", "gemini", or "ollama"
+SUPPORTED_PROVIDERS = ("grok", "grok_web", "openrouter", "gemini", "ollama")
+KEYLESS_PROVIDERS = ("grok_web", "ollama")
 DEFAULT_PROVIDER = os.getenv("AI_PROVIDER", "grok_web").lower()
 WEB_BRIDGE_PORT = int(os.getenv("WEB_BRIDGE_PORT", "8788"))
 
@@ -85,12 +85,22 @@ GEMINI_MODELS = [
 ]
 DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
+OLLAMA_MODELS = [
+    "huihui_ai/qwen2.5-abliterate:7b",
+    "huihui_ai/gemma3-abliterated:4b",
+    "qwen2.5:7b-instruct",
+    "gemma3:4b",
+]
+DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "huihui_ai/qwen2.5-abliterate:7b")
+DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_API_URL", "http://127.0.0.1:11434").strip()
+
 # Fallback alias for backward compatibility
 _PROVIDER_MODEL_MAP = {
     "grok": (GROK_MODELS, DEFAULT_GROK_MODEL),
     "grok_web": (GROK_WEB_MODELS, DEFAULT_GROK_WEB_MODEL),
     "openrouter": (OPENROUTER_MODELS, DEFAULT_OPENROUTER_MODEL),
     "gemini": (GEMINI_MODELS, DEFAULT_GEMINI_MODEL),
+    "ollama": (OLLAMA_MODELS, DEFAULT_OLLAMA_MODEL),
 }
 DEFAULT_MODELS, DEFAULT_MODEL = _PROVIDER_MODEL_MAP.get(DEFAULT_PROVIDER, (GROK_MODELS, DEFAULT_GROK_MODEL))
 
@@ -167,14 +177,19 @@ def get_sd_api_url() -> str:
     return os.getenv("SD_API_URL", DEFAULT_SD_API_URL).strip()
 
 
+def get_ollama_url() -> str:
+    """Retrieve Ollama server base URL (e.g. http://127.0.0.1:11434 or Tailscale IP)."""
+    return (os.getenv("OLLAMA_API_URL") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+
+
 def is_keyless_provider(provider: str = None) -> bool:
-    """Return True if the provider operates without an API key (e.g., grok_web)."""
+    """Return True if the provider operates without an API key (e.g., grok_web, ollama)."""
     prov = (provider or get_provider()).lower()
     return prov in KEYLESS_PROVIDERS
 
 
 def get_provider() -> str:
-    """Retrieve current AI provider (grok_web, grok, openrouter, or gemini)."""
+    """Retrieve current AI provider (grok_web, ollama, grok, openrouter, or gemini)."""
     p = os.getenv("AI_PROVIDER", "grok_web").strip().lower()
     return p if p in SUPPORTED_PROVIDERS else "grok_web"
 
@@ -182,7 +197,7 @@ def get_provider() -> str:
 def get_api_key(provider: str = None) -> str:
     """Retrieve API key for given or active provider."""
     prov = (provider or get_provider()).lower()
-    if prov == "grok_web":
+    if prov in ("grok_web", "ollama"):
         return ""
     if prov == "grok":
         return (os.getenv("GROK_API_KEY") or os.getenv("XAI_API_KEY", "")).strip()
@@ -200,6 +215,8 @@ def get_models_for_provider(provider: str = None) -> list:
 def get_active_model(provider: str = None) -> str:
     """Retrieve active model name for the provider."""
     prov = (provider or get_provider()).lower()
+    if prov == "ollama":
+        return os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip()
     if prov == "grok_web":
         return os.getenv("GROK_WEB_MODEL", DEFAULT_GROK_WEB_MODEL).strip()
     if prov == "grok":
@@ -221,6 +238,7 @@ def save_settings(
     model: str,
     language: str = DEFAULT_LANGUAGE,
     grok_reasoning_effort: str = None,
+    ollama_url: str = None,
 ) -> None:
     """Save provider, API key, model, and reasoning effort to .env file."""
     provider = provider.strip().lower()
@@ -236,6 +254,8 @@ def save_settings(
     openrouter_model = model if provider == "openrouter" else get_active_model("openrouter")
     gemini_key = api_key if provider == "gemini" else get_api_key("gemini")
     gemini_model = model if provider == "gemini" else get_active_model("gemini")
+    ollama_model = model if provider == "ollama" else get_active_model("ollama")
+    active_ollama_url = (ollama_url or get_ollama_url()).strip().rstrip("/")
     img_prov = get_image_provider()
     img_model = get_image_model(img_prov)
     sd_url = get_sd_api_url()
@@ -250,6 +270,8 @@ def save_settings(
         f"OPENROUTER_MODEL={openrouter_model}",
         f"GEMINI_API_KEY={gemini_key}",
         f"GEMINI_MODEL={gemini_model}",
+        f"OLLAMA_API_URL={active_ollama_url}",
+        f"OLLAMA_MODEL={ollama_model}",
         f"NOVEL_DEFAULT_LANGUAGE={language}",
         f"IMAGE_PROVIDER={img_prov}",
         f"IMAGE_MODEL={img_model}",
@@ -268,6 +290,8 @@ def save_settings(
     os.environ["OPENROUTER_MODEL"] = openrouter_model
     os.environ["GEMINI_API_KEY"] = gemini_key
     os.environ["GEMINI_MODEL"] = gemini_model
+    os.environ["OLLAMA_API_URL"] = active_ollama_url
+    os.environ["OLLAMA_MODEL"] = ollama_model
     os.environ["NOVEL_DEFAULT_LANGUAGE"] = language
 
 

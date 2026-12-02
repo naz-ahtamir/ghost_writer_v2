@@ -1077,6 +1077,39 @@ def test_perchance_web_image_bridge():
         assert out_path.exists() and out_path.stat().st_size > 100
 
 
+def test_ollama_provider_and_json_generation():
+    import json
+    from unittest.mock import patch, MagicMock
+    from core.llm import LLMClient
+
+    def mock_urlopen(req, timeout=300, context=None):
+        mock_resp = MagicMock()
+        mock_resp.__enter__.return_value = mock_resp
+        if req.full_url.endswith("/api/tags"):
+            mock_resp.read.return_value = json.dumps({
+                "models": [{"name": "huihui_ai/qwen2.5-abliterate:7b"}]
+            }).encode("utf-8")
+        else:
+            mock_resp.read.return_value = json.dumps({
+                "message": {"role": "assistant", "content": '{"ok": true, "engine": "ollama"}'},
+                "prompt_eval_count": 120,
+                "eval_count": 25,
+            }).encode("utf-8")
+        return mock_resp
+
+    with patch("urllib.request.urlopen", side_effect=mock_urlopen):
+        client = LLMClient(provider="ollama")
+        assert client.provider == "ollama"
+        assert client._client == "ollama_rest"
+        assert client.is_configured() is True
+        assert client.model == "huihui_ai/qwen2.5-abliterate:7b"
+
+        res = client.generate_json(prompt="Tes Ollama", system_instruction="JSON saja.")
+        assert res == {"ok": True, "engine": "ollama"}
+        assert client.get_last_usage()["conversation_id"] == "ollama"
+        assert client.get_last_usage()["prompt_tokens"] == 120
+
+
 if __name__ == "__main__":
     if pytest:
         pytest.main([__file__])

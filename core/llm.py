@@ -109,6 +109,33 @@ def fetch_available_gemini_models(api_key: str) -> List[str]:
     return []
 
 
+def fetch_available_ollama_models(base_url: Optional[str] = None) -> List[str]:
+    """Query local/remote Ollama server (/api/tags) for installed models."""
+    root = (base_url or config.get_ollama_url()).strip().rstrip("/")
+    if not root:
+        return []
+    url = f"{root}/api/tags"
+    req = urllib.request.Request(
+        url,
+        headers={"Content-Type": "application/json", "Connection": "close"},
+        method="GET",
+    )
+    try:
+        ctx = _create_ssl_context()
+        with urllib.request.urlopen(req, timeout=6, context=ctx) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            names = [m.get("name", "").strip() for m in data.get("models", []) if m.get("name")]
+            if names:
+                ordered = [m for m in config.OLLAMA_MODELS if m in names]
+                for m in names:
+                    if m not in ordered:
+                        ordered.append(m)
+                return ordered
+    except Exception:
+        pass
+    return []
+
+
 GEMINI_CORE_SAFETY_CATEGORIES = [
     "HARM_CATEGORY_HARASSMENT",
     "HARM_CATEGORY_HATE_SPEECH",
@@ -278,6 +305,20 @@ class LLMClient:
                 self.model = self.available_models[0]
             return
 
+        if self.provider == "ollama":
+            self.ollama_url = config.get_ollama_url()
+            self._client = "ollama_rest"
+            live = fetch_available_ollama_models(self.ollama_url)
+            if live:
+                self.available_models = live
+                if not self.model or self.model not in live:
+                    self.model = live[0]
+            else:
+                self.available_models = list(config.OLLAMA_MODELS)
+                if not self.model:
+                    self.model = self.available_models[0]
+            return
+
         if not self.api_key:
             self._client = None
             return
@@ -311,9 +352,11 @@ class LLMClient:
                     self.model = self.available_models[0]
 
     def is_configured(self) -> bool:
-        """Check if an API key is provided (or keyless web bridge is active) and client initialized."""
+        """Check if an API key is provided (or keyless web/ollama bridge is active) and client initialized."""
         if self.provider == "grok_web":
             return self._client == "grok_web"
+        if self.provider == "ollama":
+            return self._client == "ollama_rest"
         return bool(self.api_key and self._client)
 
     @staticmethod
@@ -411,6 +454,84 @@ class LLMClient:
             return content
 
         ctx = _create_ssl_context()
+
+        if self.provider == "ollama" or self._client == "ollama_rest":
+            base_url = getattr(self, "ollama_url", None) or config.get_ollama_url()
+            url = f"{base_url.rstrip('/')}/api/chat"
+            active_prompt = prompt
+            if len(active_prompt) > 60000:
+                safe_log("[Ollama] ⚠️ Prompt sangat panjang (>60k karakter), memangkas bagian tengah agar muat di RAM lokal...")
+                active_prompt = self.prune_context(active_prompt, max_chars=52000)
+
+            if messages:
+                chat_messages = [
+                    {"role": m.get("role", "user"), "content": m.get("content", "")}
+                    for m in messages
+                ]
+            else:
+                chat_messages = []
+                if system_instruction:
+                    chat_messages.append({"role": "system", "content": system_instruction})
+                chat_messages.append({"role": "user", "content": active_prompt})
+
+            payload: Dict[str, Any] = {
+                "model": model_name,
+                "messages": chat_messages,
+                "stream": False,
+                "options": {
+                    "temperature": temperature,
+                    "num_ctx": 16384,
+                },
+            }
+            if is_json:
+                payload["format"] = "json"
+
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers={"Content-Type": "application/json", "Connection": "close"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300, context=ctx) as resp:
+                    resp_data = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"Ollama API Error ({e.code}): {err_body}")
+            except Exception as e:
+                raise RuntimeError(
+                    f"Gagal terhubung ke Ollama di {base_url}: {e}. "
+                    f"Pastikan Ollama berjalan di PC dan Tailscale aktif."
+                )
+
+            raw_content = (resp_data.get("message") or {}).get("content", "") or ""
+            content = re.sub(r"<think>[\s\S]*?</think>", "", raw_content).strip()
+
+            p_tok = int(resp_data.get("prompt_eval_count", 0) or 0)
+            c_tok = int(resp_data.get("eval_count", 0) or 0)
+            tot_tok = p_tok + c_tok
+            safe_log(f"[Ollama ({model_name})] Prompt: {p_tok:,} | Output: {c_tok:,} | Total: {tot_tok:,}")
+
+            self.last_usage = {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": tot_tok,
+                "cached_tokens": 0,
+                "reasoning_tokens": 0,
+                "cache_hit_rate": 0.0,
+                "reasoning_effort": "local",
+                "conversation_id": "ollama",
+                "timestamp": time.time(),
+            }
+            self.cumulative_usage["prompt_tokens"] += p_tok
+            self.cumulative_usage["completion_tokens"] += c_tok
+            self.cumulative_usage["total_tokens"] += tot_tok
+            self.cumulative_usage["requests_count"] += 1
+
+            if self._is_refusal_response(content):
+                raise RuntimeError(f"Model menolak respons: {content[:120]}")
+            return content
 
         if self.provider in ("grok", "openrouter") or self._client in ("grok_rest", "openrouter_rest"):
             is_grok = self.provider == "grok" or self._client == "grok_rest"
@@ -728,6 +849,7 @@ class LLMClient:
         prov_labels = {
             "grok": "xAI Grok",
             "grok_web": "xAI Grok Web (Gratis)",
+            "ollama": "Ollama (PC / Tailscale)",
             "openrouter": "OpenRouter (Hermes)",
             "gemini": "Google Gemini",
         }

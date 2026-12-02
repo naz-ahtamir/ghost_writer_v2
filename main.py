@@ -39,6 +39,7 @@ def _get_provider_display_name(provider: str) -> str:
     return {
         "grok": "xAI Grok (API)",
         "grok_web": "Web AI Bridge (OpenRouter NousResearch / Sao10k / Grok Web - Gratis)",
+        "ollama": "Ollama PC / Tailscale (Gratis & Uncensored)",
         "openrouter": "OpenRouter (Hermes 4/3)",
         "gemini": "Google Gemini",
     }.get(provider.lower(), provider)
@@ -74,7 +75,12 @@ def manage_settings(llm: LLMClient) -> None:
 
     prov = llm.provider
     prov_name = _get_provider_display_name(prov)
-    curr_key = "[Tanpa API Key - Gratis via grok.com]" if prov == "grok_web" else (llm.api_key or "[Belum Diisi]")
+    if prov == "grok_web":
+        curr_key = "[Tanpa API Key - Gratis via Web Bridge]"
+    elif prov == "ollama":
+        curr_key = f"[Tanpa API Key - Server: {config.get_ollama_url()}]"
+    else:
+        curr_key = llm.api_key or "[Belum Diisi]"
     img_prov = config.get_image_provider()
     img_model = config.get_image_model(img_prov)
     grok_effort = config.get_grok_reasoning_effort()
@@ -103,10 +109,10 @@ def manage_settings(llm: LLMClient) -> None:
         )
 
     console.print("\n[bold cyan]Opsi Pengaturan:[/bold cyan]")
-    console.print("  [white]1.[/white] Ganti Provider AI Teks (Grok Web Gratis / Grok API / OpenRouter / Gemini)")
-    console.print("  [white]2.[/white] Masukkan / Ubah API Key (atau Buka Dashboard Grok Web Bridge)")
+    console.print("  [white]1.[/white] Ganti Provider AI Teks (Web Bridge / Ollama PC-Tailscale / Grok API / OpenRouter / Gemini)")
+    console.print("  [white]2.[/white] Ubah API Key / URL Server Ollama (atau Buka Dashboard Web Bridge)")
     console.print("  [white]3.[/white] Ganti Model AI Teks")
-    console.print("  [white]4.[/white] Ganti Engine & Model Ilustrasi Gambar (Flux Realism Uncensored / Grok / Gemini / Local SD)")
+    console.print("  [white]4.[/white] Ganti Engine & Model Ilustrasi Gambar (Perchance Web / FLUX.1 / Grok / Gemini / Local SD)")
     console.print("  [white]5.[/white] Atur Intensitas Penalaran Grok (Reasoning Effort: low / medium / high)")
     console.print("  [white]6.[/white] Reset Statistik Penggunaan Token Sesi")
     console.print("  [white]7.[/white] Kembali")
@@ -114,19 +120,34 @@ def manage_settings(llm: LLMClient) -> None:
     opt = Prompt.ask("\nPilih opsi", choices=["1", "2", "3", "4", "5", "6", "7"], default="7")
     if opt == "1":
         console.print("\n[bold cyan]Pilih Provider AI Teks:[/bold cyan]")
-        console.print("  [white]1.[/white] [bold green]xAI Grok Web (Gratis / Tanpa API Key)[/bold green] (Langsung via grok.com / x.com)")
-        console.print("  [white]2.[/white] [bold cyan]xAI Grok API[/bold cyan] (Resmi via GROK_API_KEY)")
-        console.print("  [white]3.[/white] [bold yellow]OpenRouter (Nous Hermes 4 / Hermes 3)[/bold yellow] (Sangat patuh & minim sensor)")
-        console.print("  [white]4.[/white] [bold blue]Google Gemini[/bold blue] (Gratis via Google AI Studio)")
-        prov_choice = Prompt.ask("Pilih provider (1-4)", choices=["1", "2", "3", "4"], default="1")
-        new_prov = {"1": "grok_web", "2": "grok", "3": "openrouter", "4": "gemini"}[prov_choice]
+        console.print("  [white]1.[/white] [bold green]Web AI Bridge (Gratis / Tanpa API Key)[/bold green] (OpenRouter Web / Grok Web)")
+        console.print("  [white]2.[/white] [bold magenta]Ollama PC / Tailscale IP (Gratis, 0 Limit & Uncensored)[/bold magenta] (e.g. http://100.x.y.z:11434)")
+        console.print("  [white]3.[/white] [bold cyan]xAI Grok API[/bold cyan] (Resmi via GROK_API_KEY)")
+        console.print("  [white]4.[/white] [bold yellow]OpenRouter (Nous Hermes 4 / Hermes 3)[/bold yellow] (Sangat patuh & minim sensor)")
+        console.print("  [white]5.[/white] [bold blue]Google Gemini[/bold blue] (Gratis via Google AI Studio)")
+        prov_choice = Prompt.ask("Pilih provider (1-5)", choices=["1", "2", "3", "4", "5"], default="2")
+        new_prov = {"1": "grok_web", "2": "ollama", "3": "grok", "4": "openrouter", "5": "gemini"}[prov_choice]
         new_name = _get_provider_display_name(new_prov)
         new_key = config.get_api_key(new_prov)
         new_model = config.get_active_model(new_prov)
-        config.save_settings(provider=new_prov, api_key=new_key, model=new_model)
+        ollama_url = config.get_ollama_url()
+        if new_prov == "ollama":
+            ollama_url = Prompt.ask(
+                "[bold cyan]Masukkan URL Server Ollama (lokal http://127.0.0.1:11434 atau IP Tailscale PC http://100.x.y.z:11434)[/bold cyan]",
+                default=ollama_url,
+            ).strip().rstrip("/")
+        config.save_settings(provider=new_prov, api_key=new_key, model=new_model, ollama_url=ollama_url)
         llm.set_provider(new_prov, api_key=new_key, model=new_model)
-        console.print(f"[bold green]✓ Provider berhasil diubah ke {new_name} ({new_model})![/bold green]")
-        if new_prov == "grok_web":
+        console.print(f"[bold green]✓ Provider berhasil diubah ke {new_name} ({llm.model})![/bold green]")
+        if new_prov == "ollama":
+            from core.llm import fetch_available_ollama_models
+            with console.status(f"[bold cyan]Memeriksa koneksi ke Ollama ({ollama_url})...[/bold cyan]"):
+                found_models = fetch_available_ollama_models(ollama_url)
+            if found_models:
+                console.print(f"[bold green]✓ Terhubung ke Ollama! Model terdeteksi: {', '.join(found_models)}[/bold green]")
+            else:
+                console.print(f"[bold yellow]⚠️ Belum mendapat respons dari {ollama_url}. Pastikan Ollama aktif (OLLAMA_HOST=0.0.0.0:11434) & Tailscale terhubung.[/bold yellow]")
+        elif new_prov == "grok_web":
             _show_grok_web_bridge_info()
             from core.web_bridge import bridge_manager
             import webbrowser
@@ -143,6 +164,16 @@ def manage_settings(llm: LLMClient) -> None:
             if Confirm.ask("Buka Dashboard Grok Web Bridge di browser sekarang?", default=True):
                 webbrowser.open(bridge_manager.get_bridge_url())
             return
+        if llm.provider == "ollama":
+            new_url = Prompt.ask(
+                "[bold cyan]Masukkan URL Server Ollama (misal http://100.x.y.z:11434)[/bold cyan]",
+                default=config.get_ollama_url(),
+            ).strip().rstrip("/")
+            if new_url:
+                config.save_settings(provider="ollama", api_key="", model=llm.model, ollama_url=new_url)
+                llm.set_provider("ollama", api_key="", model=llm.model)
+                console.print(f"[bold green]✓ URL Server Ollama diperbarui ke: {new_url}[/bold green]")
+            return
         prov_meta = {
             "grok": ("xAI (Grok)", "https://console.x.ai"),
             "openrouter": ("OpenRouter", "https://openrouter.ai/keys"),
@@ -157,7 +188,12 @@ def manage_settings(llm: LLMClient) -> None:
             console.print(f"[bold green]✓ {prov_label} API Key berhasil disimpan![/bold green]")
 
     elif opt == "3":
-        if llm.provider == "grok" and llm.api_key:
+        if llm.provider == "ollama":
+            from core.llm import fetch_available_ollama_models
+            with console.status(f"[bold cyan]Memeriksa model Ollama di {config.get_ollama_url()}...[/bold cyan]"):
+                live = fetch_available_ollama_models(config.get_ollama_url())
+            models = live if live else config.get_models_for_provider("ollama")
+        elif llm.provider == "grok" and llm.api_key:
             from core.llm import fetch_available_grok_models
             with console.status("[bold cyan]Memeriksa model aktif di akun xAI Anda...[/bold cyan]"):
                 live = fetch_available_grok_models(llm.api_key)
@@ -439,9 +475,11 @@ def export_novel_flow(project: NovelProject) -> None:
 
 
 def check_api_key_prompt(llm: LLMClient) -> None:
-    """Ensure active provider API key is present (or keyless Grok Web Bridge is active)."""
+    """Ensure active provider API key is present (or keyless Grok Web / Ollama is active)."""
     if llm.provider == "grok_web":
         _show_grok_web_bridge_info()
+        return
+    if llm.provider == "ollama":
         return
 
     if not llm.api_key:
